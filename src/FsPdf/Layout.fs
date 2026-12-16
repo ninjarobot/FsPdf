@@ -307,7 +307,7 @@ module Layout =
                         page.Contents
                         |> List.map Instructions.instruction
                         |> String.concat " "
-                        |> System.Text.Encoding.ASCII.GetBytes
+                        |> System.Text.Encoding.UTF8.GetBytes
                     yield PIndObj (pageIdx, 0,
                         [
                             "Type",      PName "Page"

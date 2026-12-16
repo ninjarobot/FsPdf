@@ -82,7 +82,7 @@ module Instructions =
         | EndText -> "ET"
         | CharSpacing (charSpacing) -> System.String.Format ("{0} Tc", charSpacing)
         | WordSpacing (wordSpacing) -> System.String.Format ("{0} Tw", wordSpacing)
-        | HorizontalScaling (scale) -> System.String.Format ("{0} Tz", scale / 100.)
+        | HorizontalScaling (scale) -> System.String.Format ("{0} Tz", scale)
         | Leading (leading) -> System.String.Format ("{0} TL", leading)
         | NextLineTranslate (x, y) -> System.String.Format ("{0} {1} Td", x, y)
         | NextLine -> "T*"

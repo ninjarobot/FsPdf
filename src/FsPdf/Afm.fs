@@ -90,43 +90,58 @@ module Afm =
         s |> Seq.fold (fun total c -> total + (charWidth charMetrics f c)) 0.
     
     /// Reads lines from a string reader, wrapping them when they reach the specified maximum width.
+    /// Words are only broken at whitespace boundaries; a single word wider than maxwidth is
+    /// hard-broken across consecutive lines (no empty lines, no characters lost).
     let wrapString (fontMetrics:System.Collections.Generic.IDictionary<string, FontMetric>) (f:Font) (maxwidth:float) (reader:System.IO.StringReader) =
         let charMetrics =
             fontMetrics.TryGetValue f.Name |> function
             | true, fontMetric -> fontMetric.CharMetrics
             | false, _ -> [] |> dict // we have no char metrics for this font
-        seq {
-            // A buffer for any characters since the last character that could be a line break.
-            let sincePotentialLineBreak = System.Text.StringBuilder ()
-            // Read through and append 
-            let rec readMore (nextLine:System.Text.StringBuilder) (totalWidth:float) =
-                let c = reader.Peek ()
-                if c < 0 then // End of reader, return whatever is left.
-                    nextLine.Append (sincePotentialLineBreak) |> ignore
-                    sincePotentialLineBreak.Clear () |> ignore
-                    nextLine.ToString ()
+        let lines = System.Collections.Generic.List<string>()
+        let line = System.Text.StringBuilder ()
+        let mutable lineWidth = 0.
+        let word = System.Text.StringBuilder ()
+        let mutable wordWidth = 0.
+        let flushLine () =
+            let l = line.ToString ()
+            lines.Add l |> ignore
+            line.Clear () |> ignore
+            lineWidth <- 0.
+        // Place a completed word on the current line; if it does not fit, emit the
+        // current line and lay the word out on fresh line(s), hard-breaking it into
+        // chunks of at most maxwidth when the word itself is too wide.
+        let placeWord () =
+            let w = word.ToString ()
+            let wWidth = wordWidth
+            word.Clear () |> ignore
+            wordWidth <- 0.
+            let fits = if line.Length > 0 then (lineWidth + 1. + wWidth) else wWidth
+            if fits <= maxwidth then
+                if line.Length > 0 then line.Append ' ' |> ignore
+                line.Append w |> ignore
+                lineWidth <- fits
+            else
+                if line.Length > 0 then flushLine ()
+                let mutable i = 0
+                while i < w.Length do
+                    let cw = w.[i] |> charWidth charMetrics f
+                    if line.Length > 0 && (lineWidth + cw) > maxwidth then
+                        flushLine ()
+                    line.Append w.[i] |> ignore
+                    lineWidth <- lineWidth + cw
+                    i <- i + 1
+        let mutable eof = false
+        while not eof do
+            let c = reader.Peek ()
+            if c < 0 then
+                eof <- true
+            else
+                let ch = reader.Read () |> char
+                if System.Char.IsWhiteSpace ch then
+                    if word.Length > 0 then placeWord ()
                 else
-                    let width = c |> char |> charWidth charMetrics f
-                    let newTotalWidth = totalWidth + width
-                    if newTotalWidth <= maxwidth then // keep reading
-                        let character = reader.Read () |> char
-                        // If it's not a letter or digit, it could be used to break the line,
-                        // so write it, and then the next chars should be buffered.
-                        if System.Char.IsWhiteSpace character then
-                            // Write anything buffered since the last potential line break
-                            nextLine.Append (sincePotentialLineBreak) |> ignore
-                            // Clear the buffer.
-                            sincePotentialLineBreak.Clear () |> ignore
-                            // Write this character.
-                            character |> nextLine.Append |> ignore
-                            // readMore with the empty buffer
-                            readMore nextLine newTotalWidth
-                        else
-                            // It's a regular letter or digit, write to buffer and keep reading.
-                            character |> sincePotentialLineBreak.Append |> ignore
-                            readMore nextLine newTotalWidth
-                    else // hit the maxwidth, return the string
-                        nextLine.ToString ()
-            while reader.Peek () >= 0 do
-                yield readMore (System.Text.StringBuilder()) 0.
-        }
+                    word.Append ch |> ignore
+                    wordWidth <- wordWidth + (ch |> charWidth charMetrics f)
+        if word.Length > 0 then placeWord ()
+        if line.Length > 0 then flushLine ()
+        seq { for l in lines do yield l }
