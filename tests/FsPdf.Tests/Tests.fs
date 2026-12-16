@@ -471,7 +471,7 @@ let ``wrapString handles an over-long word without losing text or empty lines`` 
     let longWord = System.String ('a', 60)
     let text = sprintf "short %s end" longWord
     let lines =
-        (text |> System.IO.StringReader)
+        (new System.IO.StringReader (text))
         |> fun reader -> wrapString embeddedFontMetrics font 60. reader |> List.ofSeq
     // No empty lines (the old bug produced spurious empty lines here)
     Assert.All (lines, fun l -> Assert.False (System.String.IsNullOrWhiteSpace l, "empty line emitted"))
@@ -487,7 +487,7 @@ let ``wrapString still wraps normal text at word boundaries`` () =
     let font = { Name = "Times-Roman"; Size = 12. }
     let text = "The quick brown fox jumps over the lazy dog and then goes to sleep"
     let lines =
-        (text |> System.IO.StringReader)
+        (new System.IO.StringReader (text))
         |> fun reader -> wrapString embeddedFontMetrics font 300. reader |> List.ofSeq
     Assert.True (lines.Length >= 2, sprintf "expected multiple lines, got %d" lines.Length)
     Assert.All (lines, fun l -> Assert.False (System.String.IsNullOrWhiteSpace l))
