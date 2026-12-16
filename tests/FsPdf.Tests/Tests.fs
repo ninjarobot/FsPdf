@@ -410,3 +410,86 @@ let ``Paginated document writes valid PDF`` () =
     let doc = Document.toDocument embeddedFontMetrics PageSettings.letter blocks
     Assert.Equal (2, doc.Catalog.Pages.Length)
     doc |> PdfFile.build |> PdfObject.writePdf stream
+
+// ===== Regression tests for correctness fixes =====
+
+open FsPdf.Instructions
+
+[<Fact>]
+let ``HorizontalScaling emits the percentage directly as Tz`` () =
+    // PDF Tz is a percentage: 100 = normal width. HorizontalScaling 100 must
+    // emit "100 Tz", not "1 Tz" (which would squash text to 1% width).
+    let s = HorizontalScaling (100.) |> instruction
+    Assert.Equal ("100 Tz", s)
+    Assert.Equal ("75 Tz", (HorizontalScaling (75.) |> instruction))
+
+[<Fact>]
+let ``PString escapes parentheses and backslashes`` () =
+    // Metadata strings (title/author/...) are written via PString; unbalanced
+    // parentheses would corrupt the PDF.
+    let input = "Report (Q3) " + "\\" + " summary"
+    let escaped = input |> Instructions.escapeString
+    Assert.Equal (@"Report \(Q3\) \\ summary", escaped)
+    // And it round-trips through a full PDF write without breaking the dict.
+    let doc =
+        [
+            PIndObj (1, 0, PDictionary (Map.ofList [ "Type", PName "Catalog" ]))
+            PIndObj (2, 0, PDictionary (Map.ofList [ "Title", PString input ]))
+        ]
+    use ms = new System.IO.MemoryStream()
+    PdfObject.writePdf ms doc
+    let text = System.Text.Encoding.UTF8.GetString (ms.ToArray ())
+    Assert.Contains (escaped, text)
+    Assert.DoesNotContain (input, text) // raw unbalanced parens must not appear
+
+[<Fact>]
+let ``Unicode text survives into the content stream`` () =
+    // The content stream used to be encoded with Encoding.ASCII, which dropped
+    // any non-ASCII character. Build a single-page PDF with accented text and
+    // check the UTF-8 bytes are present in the written file.
+    let text = "Caf\u00E9 r\u00E9sum\u00E9 \u2014 \u00FC\u00F1\u00EDc\u00F3de"
+    let content =
+        [
+            BeginText
+            FontSize ("F1", 12.)
+            NextLineTranslate (72, 700)
+            ShowText text
+            EndText
+        ]
+        |> List.map instruction
+        |> String.concat " "
+        |> System.Text.Encoding.UTF8.GetBytes
+    use ms = new System.IO.MemoryStream()
+    PdfObject.writePdf ms (singlePageFromContent content)
+    let bytes = ms.ToArray ()
+    let asUtf8 = System.Text.Encoding.UTF8.GetString bytes
+    Assert.Contains (text, asUtf8)
+
+[<Fact>]
+let ``wrapString handles an over-long word without losing text or empty lines`` () =
+    let font = { Name = "Times-Roman"; Size = 12. }
+    let longWord = System.String ('a', 60)
+    let text = sprintf "short %s end" longWord
+    let lines =
+        (new System.IO.StringReader (text))
+        |> fun reader -> wrapString embeddedFontMetrics font 60. reader |> List.ofSeq
+    // No empty lines (the old bug produced spurious empty lines here)
+    Assert.All (lines, fun l -> Assert.False (System.String.IsNullOrWhiteSpace l, "empty line emitted"))
+    // No characters lost: removing the inter-line spaces must recover the original
+    let joined = lines |> String.concat ""
+    Assert.Equal (text.Replace(" ", ""), joined.Replace(" ", ""))
+    // A 60-char word is ~400pt wide at 12pt, far wider than maxwidth=60, so it is
+    // hard-broken across multiple lines (each chunk near maxwidth)
+    Assert.True (lines.Length >= 3, sprintf "expected hard-broken word across >=3 lines, got %d: %A" lines.Length lines)
+
+[<Fact>]
+let ``wrapString still wraps normal text at word boundaries`` () =
+    let font = { Name = "Times-Roman"; Size = 12. }
+    let text = "The quick brown fox jumps over the lazy dog and then goes to sleep"
+    let lines =
+        (new System.IO.StringReader (text))
+        |> fun reader -> wrapString embeddedFontMetrics font 300. reader |> List.ofSeq
+    Assert.True (lines.Length >= 2, sprintf "expected multiple lines, got %d" lines.Length)
+    Assert.All (lines, fun l -> Assert.False (System.String.IsNullOrWhiteSpace l))
+    // Normal (short) words are preserved whole and reassembled exactly
+    Assert.Equal (text, (lines |> String.concat " "))
