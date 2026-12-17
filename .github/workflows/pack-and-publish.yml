@@ -7,6 +7,8 @@ on:
 
 jobs:
   publish:
+    permissions:
+      id-token: write  # enable GitHub OIDC token issuance for this job
 
     runs-on: ubuntu-latest
 
@@ -22,5 +24,11 @@ jobs:
         run: dotnet test --no-build --verbosity normal
       - name: Pack
         run: VERSION=${GITHUB_REF##*/} dotnet pack -o . -c Release
+      # Get a short-lived NuGet API key
+      - name: NuGet login (OIDC → temp API key)
+        uses: NuGet/login@v1.2.0
+        id: login
+        with:
+          user: ${{ secrets.NUGET_USER }}
       - name: Publish
-        run: dotnet nuget push FsPdf.*.nupkg -s https://nuget.org -k ${{ secrets.NUGET_API_KEY }}
+        run: dotnet nuget push FsPdf.*.nupkg -s https://nuget.org -k ${{steps.login.outputs.NUGET_API_KEY}}
