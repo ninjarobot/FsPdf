@@ -8,7 +8,7 @@ module Shapes =
         y:float
     }
     
-    let rectange (bottomLeft:Point) (topRight:Point) (fill:System.Drawing.Color) (border:System.Drawing.Color * float) =
+    let rectangle (bottomLeft:Point) (topRight:Point) (fill:System.Drawing.Color) (border:System.Drawing.Color * float) =
         [
             Move (bottomLeft.x, bottomLeft.y)
             LineTo (bottomLeft.x, topRight.y)
@@ -114,5 +114,5 @@ module Shapes =
                     Stroke
                 ]
                 // candle
-                rectange {bottom with x = bottom.x - 0.4 * width} {x = top.x + 0.4 * width; y = bottom.y + candleHeight} fill border
+                rectangle {bottom with x = bottom.x - 0.4 * width} {x = top.x + 0.4 * width; y = bottom.y + candleHeight} fill border
             ] |> List.concat

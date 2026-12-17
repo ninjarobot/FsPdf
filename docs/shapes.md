@@ -19,15 +19,14 @@ open FsPdf.Shapes
 let blue = System.Drawing.Color.SteelBlue
 let black = (System.Drawing.Color.Black, 2.)   // (color, border width)
 
-Shapes.rectange { x = 50.; y = 50. } { x = 200.; y = 150. } blue black
+Shapes.rectangle { x = 50.; y = 50. } { x = 200.; y = 150. } blue black
 Shapes.triangle v1 v2 v3 blue black
 Shapes.circle { x = 300.; y = 400. } 60. blue black
 ```
 
 Notes:
 
-- `rectange` is spelled that way in the source (historical typo kept for
-  compatibility). It takes bottom-left and top-right points.
+- `rectangle` takes bottom-left and top-right points.
 - `circle` approximates the circle with four cubic Béziers
   (the standard 0.5523 kappa factor) — visually indistinguishable.
 - `Shapes.Holiday.candle` / `candleFlame` exist as a fun example of
@@ -46,7 +45,7 @@ open FsPdf.Layout
 
 let page =
     { Resources = Map.empty |> Map.add "F1" (FontResource (Type1, "Helvetica"))
-      Contents = Shapes.rectange a b blue black @ someTextInstructions
+      Contents = Shapes.rectangle a b blue black @ someTextInstructions
       MediaSize = Some Media.Letter }
 ```
 
