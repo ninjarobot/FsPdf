@@ -43,18 +43,50 @@ module Document =
                 RightMargin = 72.
             }
 
+    /// The kind of font to use for a paragraph. Type1 uses the viewer's built-in
+    /// font; EmbeddedFont embeds a TrueType font so the document renders the
+    /// same everywhere.
+    type FontKind =
+        | Type1Font of Font
+        | EmbeddedFont of EmbeddedFont
+
     /// A text paragraph with font and layout settings.
     type Paragraph =
         {
             /// The text content of the paragraph.
             Text: string
-            /// The font to render the text with.
-            Font: Font
+            /// The font to render the text with (Type1 or embedded).
+            FontKind: FontKind
             /// The font resource key used in the page's resource dictionary (e.g. "F1").
             FontKey: string
             /// Line spacing in points. Should be at least as large as the font size.
             Leading: float
         }
+
+    module Paragraph =
+        /// Convenience constructor for a paragraph that uses a built-in Type1 font.
+        let text (text:string) (font: Font) (key:string) (leading:float) : Paragraph =
+            {
+                Text = text
+                FontKind = Type1Font font
+                FontKey = key
+                Leading = leading
+            }
+
+        /// Convenience constructor for a paragraph that uses an embedded font.
+        let embedded (text:string) (font: EmbeddedFont) (key:string) (leading:float) : Paragraph =
+            {
+                Text = text
+                FontKind = EmbeddedFont font
+                FontKey = key
+                Leading = leading
+            }
+
+        /// Convenience accessor: the Font (name/size) used by the paragraph.
+        let font (para: Paragraph) : Font =
+            match para.FontKind with
+            | Type1Font f -> f
+            | EmbeddedFont ef -> { Name = ef.Metrics.PostScriptName; Size = 12. }
 
     /// A block of content in a document.
     type ContentBlock =
@@ -81,11 +113,20 @@ module Document =
         | A8 -> 148., 210.
         | Custom (w, h) -> float w, float h
 
+    /// Registers the resource for a paragraph's font on the page being built.
+    let private registerFontResource (para: Paragraph) (currentResources: Map<string, Resource>) =
+        match para.FontKind with
+        | Type1Font f ->
+            currentResources |> Map.add para.FontKey (FontResource (Type1, f.Name))
+        | EmbeddedFont ef ->
+            currentResources |> Map.add para.FontKey (EmbeddedFontResource ef)
+
     /// <summary>
     /// Paginates a list of content blocks into pages that fit within the given page settings.
     /// Text paragraphs are automatically wrapped to fit the page width and split across pages
     /// when the content exceeds the available vertical space. A leading-sized gap is added
-    /// between consecutive paragraphs.
+    /// between consecutive paragraphs. Embedded fonts are registered on each page that uses
+    /// them, so the resulting pages can be used directly in a Catalog.
     /// </summary>
     /// <param name="fontMetrics">Font metrics used to measure text for line wrapping.</param>
     /// <param name="settings">Page settings including media size and margins.</param>
@@ -124,10 +165,10 @@ module Document =
             | PageBreak -> finishPage ()
             | TextParagraph para ->
                 // Register the font resource for this paragraph on the current page.
-                currentResources <-
-                    currentResources |> Map.add para.FontKey (FontResource (Type1, para.Font.Name))
+                currentResources <- registerFontResource para currentResources
                 use reader = new System.IO.StringReader (para.Text)
-                let allLines = wrapString fontMetrics para.Font textWidth reader |> List.ofSeq
+                let font = Paragraph.font para
+                let allLines = wrapString fontMetrics font textWidth reader |> List.ofSeq
                 let mutable remaining = allLines
                 while not remaining.IsEmpty do
                     // How many lines fit in the remaining vertical space?
@@ -135,8 +176,7 @@ module Document =
                     if available <= 0 then
                         // No room for even one line; start a new page and re-register the font.
                         finishPage ()
-                        currentResources <-
-                            currentResources |> Map.add para.FontKey (FontResource (Type1, para.Font.Name))
+                        currentResources <- registerFontResource para currentResources
                     else
                         let fitting = remaining |> List.truncate available
                         remaining <- remaining |> List.skip fitting.Length
@@ -144,7 +184,7 @@ module Document =
                         // After BeginText the text origin is (0,0), so NextLineTranslate is
                         // effectively an absolute position.
                         currentInstructions.Add BeginText
-                        currentInstructions.Add (FontSize (para.FontKey, para.Font.Size))
+                        currentInstructions.Add (FontSize (para.FontKey, font.Size))
                         currentInstructions.Add (Leading (int para.Leading))
                         currentInstructions.Add (NextLineTranslate (int settings.LeftMargin, int currentY))
                         for line in fitting do
@@ -162,25 +202,43 @@ module Document =
         List.ofSeq pages
 
     /// <summary>
-    /// Converts a list of content blocks into a PdfFile using the given page settings.
-    /// This is the primary entry point for building a multi-page document from a
-    /// sequence of paragraphs and optional page breaks.
-    /// </summary>
+    /// Converts a list of content blocks into a PdfFile, with optional metadata
+    /// and an explicit page layout (robustness gap #7 in PLAN.md).
+    ///
     /// <param name="fontMetrics">Font metrics used to measure text for line wrapping.</param>
     /// <param name="settings">Page settings including media size and margins.</param>
     /// <param name="blocks">The content blocks to lay out.</param>
+    /// <param name="info">Optional document metadata (title, author, ...) written to the
+    ///                    info dictionary.</param>
+    /// <param name="pageLayout">Page layout written to the catalog /PageLayout entry.</param>
     /// <returns>A PdfFile with automatically paginated content.</returns>
-    let toDocument
+    let toDocumentWithInfo
         (fontMetrics: System.Collections.Generic.IDictionary<string, FontMetric>)
         (settings: PageSettings)
         (blocks: ContentBlock list)
-        : PdfFile =
+        (info: DocInfo option)
+        (pageLayout: PageLayout) =
         {
             Catalog =
                 {
-                    PageLayout = SinglePage
+                    PageLayout = pageLayout
                     DefaultMedia = settings.Media
                     Pages = paginate fontMetrics settings blocks
                 }
-            Info = None
+            Info = info
         }
+
+    /// Converts a list of content blocks into a PdfFile using the given page
+    /// settings, with no document metadata (the common case). This is the
+    /// primary entry point for building a multi-page document from a sequence
+    /// of paragraphs and optional page breaks.
+    ///
+    /// <param name="fontMetrics">Font metrics used to measure text for line wrapping.</param>
+    /// <param name="settings">Page settings including media size and margins.</param>
+    /// <param name="blocks">The content blocks to lay out.</param>
+    /// <returns>A PdfFile with automatically paginated content (no metadata).</returns>
+    let toDocument
+        (fontMetrics: System.Collections.Generic.IDictionary<string, FontMetric>)
+        (settings: PageSettings)
+        (blocks: ContentBlock list) =
+        toDocumentWithInfo fontMetrics settings blocks None PageLayout.SinglePage

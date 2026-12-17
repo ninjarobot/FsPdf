@@ -85,8 +85,7 @@ let ``Wrapped Text PDF`` () =
     wrappedTextContent
     |> List.map Instructions.instruction |> String.concat " "
     |> System.Text.Encoding.UTF8.GetBytes
-    |> singlePageFromContent
-    |> PdfObject.writePdf stream
+    |> (fun bytes -> PdfObject.buildPdf stream (singlePageFromContent bytes))
 
 let someShapesContent =
     [
@@ -129,8 +128,7 @@ let ``Shape testing PDF`` () =
     use stream = System.IO.File.OpenWrite (pdfName)
     someShapesContent
     |> List.map Instructions.instruction |> String.concat " "
-    |> System.Text.Encoding.UTF8.GetBytes |> singlePageFromContent
-    |> PdfObject.writePdf stream
+    |> System.Text.Encoding.UTF8.GetBytes    |> (fun bytes -> PdfObject.buildPdf stream (singlePageFromContent bytes))
 
 let spiralRectanges =
     let ins =[ 1..174 ] |> List.pairwise |> List.mapi (fun idx (color1, color2) ->
@@ -150,8 +148,7 @@ let ``Spiral rectangles PDF`` () =
     use stream = System.IO.File.OpenWrite (pdfName)
     spiralRectanges
     |> List.map Instructions.instruction |> String.concat " "
-    |> System.Text.Encoding.UTF8.GetBytes |> singlePageFromContent
-    |> PdfObject.writePdf stream
+    |> System.Text.Encoding.UTF8.GetBytes    |> (fun bytes -> PdfObject.buildPdf stream (singlePageFromContent bytes))
 
 let triangle =
     Shapes.triangle { x=200.; y=600. } { x=300.; y=700. } { x=400.; y=600. } System.Drawing.Color.SteelBlue (System.Drawing.Color.Orange, 2.)
@@ -164,8 +161,7 @@ let ``Triangle PDF`` () =
     use stream = System.IO.File.OpenWrite (pdfName)
     triangle
     |> List.map Instructions.instruction |> String.concat " "
-    |> System.Text.Encoding.UTF8.GetBytes |> singlePageFromContent
-    |> PdfObject.writePdf stream
+    |> System.Text.Encoding.UTF8.GetBytes    |> (fun bytes -> PdfObject.buildPdf stream (singlePageFromContent bytes))
 
 let colorfulTextContent = 
     let text = ""
@@ -200,8 +196,7 @@ let ``Colorful Text PDF`` () =
     use stream = System.IO.File.OpenWrite (pdfName)
     colorfulTextContent
     |> List.map Instructions.instruction |> String.concat " "
-    |> System.Text.Encoding.UTF8.GetBytes |> singlePageFromContent
-    |> PdfObject.writePdf stream
+    |> System.Text.Encoding.UTF8.GetBytes    |> (fun bytes -> PdfObject.buildPdf stream (singlePageFromContent bytes))
 
 [<Fact>]
 let ``Measure a string`` () =
@@ -280,7 +275,7 @@ let ``Embedded font PDF`` () =
                     }
                 Info = None
             }
-        PdfObject.writePdf stream (pdf |> PdfFile.build)
+        PdfObject.buildPdf stream (pdf |> PdfFile.build)
         stream.Close ()
         Assert.True (System.IO.File.Exists pdfName)
         // PDF must contain the required header
@@ -340,7 +335,7 @@ let ``Build 5 page PDF`` () =
                 }
             Info = None
         }
-    PdfObject.writePdf stream (pdf |> PdfFile.build)
+    PdfObject.buildPdf stream (pdf |> PdfFile.build)
     stream.Close ()
     ()
 
@@ -356,18 +351,18 @@ let ``Paginate text into multiple pages`` () =
          maintainable and robust code."
     let font = { Name = "Times-Roman"; Size = 12. }
     let paragraph t =
-        TextParagraph { Text = t; Font = font; FontKey = "F1"; Leading = 15. }
+        TextParagraph { Text = t; FontKind = Type1Font font; FontKey = "F1"; Leading = 15. }
     // 50 paragraphs is far more than fits on a single Letter page.
     let blocks = [ for _ in 1..50 -> paragraph text ]
     let doc = Document.toDocument embeddedFontMetrics PageSettings.letter blocks
     Assert.True (doc.Catalog.Pages.Length > 1)
-    doc |> PdfFile.build |> PdfObject.writePdf stream
+    doc |> PdfFile.build |> PdfObject.buildPdf stream
 
 [<Fact>]
 let ``Explicit page break starts new page`` () =
     let font = { Name = "Times-Roman"; Size = 12. }
     let para t =
-        TextParagraph { Text = t; Font = font; FontKey = "F1"; Leading = 15. }
+        TextParagraph { Text = t; FontKind = Type1Font font; FontKey = "F1"; Leading = 15. }
     let blocks =
         [
             para "This is chapter one."
@@ -381,7 +376,7 @@ let ``Explicit page break starts new page`` () =
 let ``Short content fits on a single page`` () =
     let font = { Name = "Times-Roman"; Size = 12. }
     let blocks =
-        [ TextParagraph { Text = "Hello world."; Font = font; FontKey = "F1"; Leading = 15. } ]
+        [ TextParagraph { Text = "Hello world."; FontKind = Type1Font font; FontKey = "F1"; Leading = 15. } ]
     let doc = Document.toDocument embeddedFontMetrics PageSettings.letter blocks
     Assert.Equal (1, doc.Catalog.Pages.Length)
 
@@ -394,8 +389,8 @@ let ``Paginated document writes valid PDF`` () =
     let font = { Name = "Helvetica"; Size = 11. }
     let chapter title body =
         [
-            TextParagraph { Text = title; Font = { font with Size = 18. }; FontKey = "F1"; Leading = 22. }
-            TextParagraph { Text = body;  Font = font;                     FontKey = "F1"; Leading = 14. }
+            TextParagraph { Text = title; FontKind = Type1Font { font with Size = 18. }; FontKey = "F1"; Leading = 22. }
+            TextParagraph { Text = body;  FontKind = Type1Font font;                     FontKey = "F1"; Leading = 14. }
         ]
     let blocks =
         [
@@ -409,7 +404,7 @@ let ``Paginated document writes valid PDF`` () =
         ]
     let doc = Document.toDocument embeddedFontMetrics PageSettings.letter blocks
     Assert.Equal (2, doc.Catalog.Pages.Length)
-    doc |> PdfFile.build |> PdfObject.writePdf stream
+    doc |> PdfFile.build |> PdfObject.buildPdf stream
 
 // ===== Regression tests for correctness fixes =====
 
@@ -437,7 +432,7 @@ let ``PString escapes parentheses and backslashes`` () =
             PIndObj (2, 0, PDictionary (Map.ofList [ "Title", PString input ]))
         ]
     use ms = new System.IO.MemoryStream()
-    PdfObject.writePdf ms doc
+    PdfObject.buildPdf ms doc
     let text = System.Text.Encoding.UTF8.GetString (ms.ToArray ())
     Assert.Contains (escaped, text)
     Assert.DoesNotContain (input, text) // raw unbalanced parens must not appear
@@ -460,7 +455,7 @@ let ``Unicode text survives into the content stream`` () =
         |> String.concat " "
         |> System.Text.Encoding.UTF8.GetBytes
     use ms = new System.IO.MemoryStream()
-    PdfObject.writePdf ms (singlePageFromContent content)
+    PdfObject.buildPdf ms (singlePageFromContent content)
     let bytes = ms.ToArray ()
     let asUtf8 = System.Text.Encoding.UTF8.GetString bytes
     Assert.Contains (text, asUtf8)
