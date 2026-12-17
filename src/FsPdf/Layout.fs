@@ -143,6 +143,16 @@ module Layout =
         | TwoPageLeft
         /// Two pages at a time, odd-numbered pages on right
         | TwoPageRight
+
+    module PageLayout =
+        /// The /PageLayout name for a layout variant, per the PDF specification.
+        let name = function
+            | SinglePage -> "SinglePage"
+            | OneColumn -> "OneColumn"
+            | TwoColumnLeft -> "TwoColumnLeft"
+            | TwoColumnRight -> "TwoColumnRight"
+            | TwoPageLeft -> "TwoPageLeft"
+            | TwoPageRight -> "TwoPageRight"
     
     type DocInfo =
         {
@@ -178,12 +188,16 @@ module Layout =
         }
     
     module Catalog =
-        let PdfObject catalog =
+        /// Builds the catalog dictionary. Includes the requested /PageLayout so
+        /// viewers can honor the layout, and a Pages reference whose object
+        /// number is supplied by PdfFile.build (which owns object numbering).
+        let PdfObject catalog pagesRef =
             [
                 "Type", PName "Catalog"
-                "Pages", PReference (2, 0) // Catalog will be 1, root page will be 2.
+                "PageLayout", PName (PageLayout.name catalog.PageLayout)
+                "Pages", pagesRef
             ] |> Map.ofList |> PDictionary
-            
+        
         let fromPage pages = { Pages = pages; DefaultMedia = Letter; PageLayout = SinglePage }
     
     type PdfFile =
@@ -192,134 +206,150 @@ module Layout =
             Info : DocInfo option
             // TODO: Outline here or groups of pages?
         }
-    
+
+    /// Number of the info dictionary object, when metadata is present.
+    /// (Last object in the layout; used to build the trailer /Info reference.)
+    let private infoObjectNumber (pdfFile: PdfFile) =
+        let numEmbeddedFonts =
+            pdfFile.Catalog.Pages
+            |> List.collect (fun page ->
+                page.Resources
+                |> Map.toList
+                |> List.choose (fun (key, res) ->
+                    match res with
+                    | EmbeddedFontResource _ -> Some key
+                    | _ -> None
+                )
+            )
+            |> List.distinctBy id
+            |> List.length
+        3 + numEmbeddedFonts * 3 + pdfFile.Catalog.Pages.Length * 2
+
+    /// Builds just the list of indirect objects for a PdfFile.
+    let private buildObjects (pdfFile: PdfFile) : PdfObject list =
+
+        // Collect unique embedded fonts (by resource key) across all pages.
+        let embeddedFonts =
+            pdfFile.Catalog.Pages
+            |> List.collect (fun page ->
+                page.Resources
+                |> Map.toList
+                |> List.choose (fun (key, res) ->
+                    match res with
+                    | EmbeddedFontResource ef -> Some (key, ef)
+                    | _ -> None
+                )
+            )
+            |> List.distinctBy fst
+
+        let numEmbeddedFonts = embeddedFonts.Length
+
+        // First object number used for page pairs.
+        let pageObjectBase = 3 + numEmbeddedFonts * 3
+        let infoObjNum = pageObjectBase + pdfFile.Catalog.Pages.Length * 2
+
+        // Map from resource key → Font-dict object number (for PReference in pages).
+        let fontDictObjNums =
+            embeddedFonts
+            |> List.mapi (fun i (key, _) -> key, 3 + i * 3)
+            |> Map.ofList
+
+        [
+            yield PIndObj (1, 0,
+                Catalog.PdfObject pdfFile.Catalog (PReference (2, 0))
+            )
+
+            // Root page tree — page object numbers start at pageObjectBase.
+            yield PIndObj (2, 0,
+                [
+                    "Type", PName "Pages"
+                    "Kids", PArray
+                        [ for p in 0 .. pdfFile.Catalog.Pages.Length - 1 do
+                            yield PReference (pageObjectBase + p * 2, 0) ]
+                    "Count", PInteger pdfFile.Catalog.Pages.Length
+                    "MediaBox", pdfFile.Catalog.DefaultMedia.MediaBox
+                ] |> Map.ofList |> PDictionary
+            )
+
+            // Embedded-font objects (Font dict + FontDescriptor + FontFile2 stream).
+            for i, (_key, ef) in embeddedFonts |> List.indexed do
+                let fontDictObj  = 3 + i * 3
+                let fontDescObj  = 4 + i * 3
+                let fontFileObj  = 5 + i * 3
+                let m = ef.Metrics
+
+                // Font dictionary
+                yield PIndObj (fontDictObj, 0,
+                    [
+                        "Type",           PName "Font"
+                        "Subtype",        PName "TrueType"
+                        "BaseFont",       PName m.PostScriptName
+                        "Encoding",       PName "WinAnsiEncoding"
+                        "FirstChar",      PInteger 32
+                        "LastChar",       PInteger 255
+                        "Widths",         PArray [ for c in 32 .. 255 -> PInteger m.CharWidths.[c] ]
+                        "FontDescriptor", PReference (fontDescObj, 0)
+                    ] |> Map.ofList |> PDictionary
+                )
+
+                // FontDescriptor
+                yield PIndObj (fontDescObj, 0,
+                    [
+                        "Type",        PName "FontDescriptor"
+                        "FontName",    PName m.PostScriptName
+                        "Flags",       PInteger m.Flags
+                        "FontBBox",    PArray [ PInteger m.XMin; PInteger m.YMin; PInteger m.XMax; PInteger m.YMax ]
+                        "ItalicAngle", PReal m.ItalicAngle
+                        "Ascent",      PInteger m.Ascent
+                        "Descent",     PInteger m.Descent
+                        "CapHeight",   PInteger m.CapHeight
+                        "StemV",       PInteger m.StemV
+                        "FontFile2",   PReference (fontFileObj, 0)
+                    ] |> Map.ofList |> PDictionary
+                )
+
+                // FontFile2 stream — raw TrueType font bytes, compressed.
+                // /Length is the compressed length (the value a reader uses to
+                // stop reading the stream); /Length1 is the original font size.
+                yield PIndObj (fontFileObj, 0,
+                    PdfObject.compressedStream ef.FontData [ "Length1", PInteger ef.FontData.Length ]
+                )
+
+            // Page pairs
+            for idx, page in pdfFile.Catalog.Pages |> List.indexed do
+                let pageIdx    = pageObjectBase + idx * 2
+                let contentIdx = pageObjectBase + idx * 2 + 1
+                let contentBytes =
+                    page.Contents
+                    |> List.map Instructions.instruction
+                    |> String.concat " "
+                    |> System.Text.Encoding.UTF8.GetBytes
+                yield PIndObj (pageIdx, 0,
+                    [
+                        "Type",      PName "Page"
+                        "Parent",    PReference (2, 0)
+                        "Resources", page.Resources |> Resource.resourceDictionary fontDictObjNums
+                        "Contents",  PReference (contentIdx, 0)
+                    ] |> Map.ofList |> PDictionary
+                )
+                // Content stream — compressed with /FlateDecode (robustness #8).
+                yield PIndObj (contentIdx, 0,
+                    PdfObject.compressedStream contentBytes []
+                )
+
+            // Info dictionary object — last, so object numbers stay contiguous.
+            match pdfFile.Info with
+            | Some info ->
+                yield PIndObj (infoObjNum, 0, DocInfo.PdfObject info)
+            | None -> ()
+        ]
+
     module PdfFile =
-        /// Builds a list of PdfObjects ready to write to a PDF file.
-        ///
-        /// Object layout:
-        ///   1             – Catalog
-        ///   2             – Pages (root page tree node)
-        ///   3 + i*3       – Font dictionary for embedded font i
-        ///   4 + i*3       – FontDescriptor for embedded font i
-        ///   5 + i*3       – FontFile2 stream for embedded font i
-        ///   fontBase+p*2  – Page object for page p
-        ///   fontBase+p*2+1– Content stream for page p
-        let build (pdfFile: PdfFile) =
-
-            // Collect unique embedded fonts (by resource key) across all pages.
-            let embeddedFonts =
-                pdfFile.Catalog.Pages
-                |> List.collect (fun page ->
-                    page.Resources
-                    |> Map.toList
-                    |> List.choose (fun (key, res) ->
-                        match res with
-                        | EmbeddedFontResource ef -> Some (key, ef)
-                        | _ -> None
-                    )
-                )
-                |> List.distinctBy fst
-
-            let numEmbeddedFonts = embeddedFonts.Length
-
-            // First object number used for page pairs.
-            let pageObjectBase = 3 + numEmbeddedFonts * 3
-
-            // Map from resource key → Font-dict object number (for PReference in pages).
-            let fontDictObjNums =
-                embeddedFonts
-                |> List.mapi (fun i (key, _) -> key, 3 + i * 3)
-                |> Map.ofList
-
-            [
-                yield PIndObj (1, 0,
-                    [
-                        "Type", PName "Catalog"
-                        "Pages", PReference (2, 0)
-                    ] |> Map.ofList |> PDictionary
-                )
-
-                // Root page tree — page object numbers start at pageObjectBase.
-                yield PIndObj (2, 0,
-                    [
-                        "Type", PName "Pages"
-                        "Kids", PArray
-                            [ for p in 0 .. pdfFile.Catalog.Pages.Length - 1 do
-                                yield PReference (pageObjectBase + p * 2, 0) ]
-                        "Count", PInteger pdfFile.Catalog.Pages.Length
-                        "MediaBox", pdfFile.Catalog.DefaultMedia.MediaBox
-                    ] |> Map.ofList |> PDictionary
-                )
-
-                // Embedded-font objects (Font dict + FontDescriptor + FontFile2 stream).
-                for i, (_key, ef) in embeddedFonts |> List.indexed do
-                    let fontDictObj  = 3 + i * 3
-                    let fontDescObj  = 4 + i * 3
-                    let fontFileObj  = 5 + i * 3
-                    let m = ef.Metrics
-
-                    // Font dictionary
-                    yield PIndObj (fontDictObj, 0,
-                        [
-                            "Type",           PName "Font"
-                            "Subtype",        PName "TrueType"
-                            "BaseFont",       PName m.PostScriptName
-                            "Encoding",       PName "WinAnsiEncoding"
-                            "FirstChar",      PInteger 32
-                            "LastChar",       PInteger 255
-                            "Widths",         PArray [ for c in 32 .. 255 -> PInteger m.CharWidths.[c] ]
-                            "FontDescriptor", PReference (fontDescObj, 0)
-                        ] |> Map.ofList |> PDictionary
-                    )
-
-                    // FontDescriptor
-                    yield PIndObj (fontDescObj, 0,
-                        [
-                            "Type",        PName "FontDescriptor"
-                            "FontName",    PName m.PostScriptName
-                            "Flags",       PInteger m.Flags
-                            "FontBBox",    PArray [ PInteger m.XMin; PInteger m.YMin; PInteger m.XMax; PInteger m.YMax ]
-                            "ItalicAngle", PReal m.ItalicAngle
-                            "Ascent",      PInteger m.Ascent
-                            "Descent",     PInteger m.Descent
-                            "CapHeight",   PInteger m.CapHeight
-                            "StemV",       PInteger m.StemV
-                            "FontFile2",   PReference (fontFileObj, 0)
-                        ] |> Map.ofList |> PDictionary
-                    )
-
-                    // FontFile2 stream — raw TrueType font bytes
-                    yield PIndObj (fontFileObj, 0,
-                        PStream (
-                            [
-                                "Length",  PInteger ef.FontData.Length
-                                "Length1", PInteger ef.FontData.Length
-                            ] |> Map.ofList,
-                            ef.FontData
-                        )
-                    )
-
-                // Page pairs
-                for idx, page in pdfFile.Catalog.Pages |> List.indexed do
-                    let pageIdx    = pageObjectBase + idx * 2
-                    let contentIdx = pageObjectBase + idx * 2 + 1
-                    let contentBytes =
-                        page.Contents
-                        |> List.map Instructions.instruction
-                        |> String.concat " "
-                        |> System.Text.Encoding.UTF8.GetBytes
-                    yield PIndObj (pageIdx, 0,
-                        [
-                            "Type",      PName "Page"
-                            "Parent",    PReference (2, 0)
-                            "Resources", page.Resources |> Resource.resourceDictionary fontDictObjNums
-                            "Contents",  PReference (contentIdx, 0)
-                        ] |> Map.ofList |> PDictionary
-                    )
-                    yield PIndObj (contentIdx, 0,
-                        PStream (
-                            [ "Length", PInteger contentBytes.Length ] |> Map.ofList,
-                            contentBytes
-                        )
-                    )
-            ]
+        /// Builds the indirect objects for a PdfFile and validates them: the
+        /// object numbers must form the contiguous range 1..N, otherwise the
+        /// xref table and /Size in the file would be inconsistent and the file
+        /// would be corrupt (robustness #6).
+        let build (pdfFile: PdfFile) : PdfObject list =
+            let objects = buildObjects pdfFile
+            PdfObject.validateObjects objects
+            objects
