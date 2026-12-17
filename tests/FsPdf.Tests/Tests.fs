@@ -115,7 +115,7 @@ let someShapesContent =
         Width 2.0
         System.Drawing.Color.Goldenrod |> Instructions.toRGBStroke
         CloseFillStroke
-    ] @ (Shapes.rectange {x=400.; y=200.} {x=600.; y=275.} System.Drawing.Color.SteelBlue (System.Drawing.Color.Black, 2.))
+    ] @ (Shapes.rectangle {x=400.; y=200.} {x=600.; y=275.} System.Drawing.Color.SteelBlue (System.Drawing.Color.Black, 2.))
       //@ (Shapes.Holiday.candleFlame {x=100; y=500} {x=100; y=550} System.Drawing.Color.Yellow (System.Drawing.Color.Orange, 2.))
       @ (Shapes.Holiday.candle {x=100.; y=300.} {x=100.; y=550.} System.Drawing.Color.Pink (System.Drawing.Color.DeepPink, 2.))
       @ (Shapes.circle {x=125.; y=650.} 50. System.Drawing.Color.Firebrick (System.Drawing.Color.Black, 2.))
@@ -133,7 +133,7 @@ let ``Shape testing PDF`` () =
 let spiralRectanges =
     let ins =[ 1..174 ] |> List.pairwise |> List.mapi (fun idx (color1, color2) ->
             [
-                yield! (Shapes.rectange {x=idx + 10 |> float; y=idx + 10 |> float} {x=idx + 75 |> float; y=idx + 30 |> float} (enum<System.Drawing.KnownColor> color1 |> System.Drawing.Color.FromKnownColor) (enum<System.Drawing.KnownColor> color2 |> System.Drawing.Color.FromKnownColor, 2.))
+                yield! (Shapes.rectangle {x=idx + 10 |> float; y=idx + 10 |> float} {x=idx + 75 |> float; y=idx + 30 |> float} (enum<System.Drawing.KnownColor> color1 |> System.Drawing.Color.FromKnownColor) (enum<System.Drawing.KnownColor> color2 |> System.Drawing.Color.FromKnownColor, 2.))
                 yield Translate (3., 4.)
                 yield Rotate (0.1)
             ]
